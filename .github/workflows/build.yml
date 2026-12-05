@@ -1,0 +1,52 @@
+name: Linux build
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ncurses headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libncurses-dev
+
+      - name: Build the pane prototype and Cronos
+        run: |
+          make -B
+          make -C cronos_mux
+
+      - name: Check Cronos session creation and exit
+        working-directory: cronos_mux
+        shell: bash
+        env:
+          SHELL: /bin/sh
+        run: |
+          socket_dir=$(mktemp -d)
+          export MUX_SOCK="$socket_dir/mux.sock"
+          ./muxd -f &
+          daemon_pid=$!
+          trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
+
+          for attempt in {1..50}; do
+            if [[ -S "$MUX_SOCK" ]]; then break; fi
+            sleep 0.1
+          done
+          [[ -S "$MUX_SOCK" ]]
+          [[ $(./mux list) == 'no sessions' ]]
+
+          output=$(printf 'echo cronos-smoke-"ok"; exit\n' | timeout 10s ./mux create ci)
+          printf '%s\n' "$output" | tr -d '\r' | grep -Fx 'cronos-smoke-ok'
+          [[ $(./mux list) == 'no sessions' ]]

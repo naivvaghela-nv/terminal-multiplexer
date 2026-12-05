@@ -1,87 +1,89 @@
-# mux — A Terminal Multiplexer in C
+# Terminal Multiplexer in C
 
-A `tmux`-inspired terminal multiplexer built from scratch in C, implementing session persistence, pane splitting, and a client-daemon architecture over Unix domain sockets.
+[![Linux build](https://github.com/naivvaghela-nv/terminal-multiplexer/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/naivvaghela-nv/terminal-multiplexer/actions/workflows/build.yml)
 
-## Overview
+Start a shell, detach from it, and reattach later with the same shell state.
+This Linux systems-programming project explores how pseudo-terminals (PTYs),
+Unix domain sockets, and terminal I/O fit together.
 
-`mux` lets you create detachable terminal sessions that keep running in the background even after you disconnect — the core feature that makes tools like `tmux` and `screen` indispensable for remote work and long-running processes. This implementation handles PTY allocation, process management, and terminal I/O multiplexing entirely at the syscall level, with no external multiplexing libraries.
+| Version | Start a session | What to explore |
+| --- | --- | --- |
+| [Cronos](cronos_mux/README.md) | `./cronos_mux/mux create demo` | Named sessions, detachable shells, and recent output replay |
+| Pane prototype (repository root) | `./mux new` | Pane layout, focus switching, and session management |
 
-## Architecture
+## Quick start with Cronos
 
-The system is split into a persistent background **daemon** and a lightweight **client**, communicating over a Unix domain socket at `/tmp/mux.sock`.
+On Linux, install a C compiler with glibc development headers and GNU Make,
+then run these commands from the repository root.
 
-```
-┌─────────┐        Unix Socket        ┌──────────────────┐
-│  client │ ◄─────────────────────►   │      daemon       │
-│ (mux)   │      (commands + I/O)     │ (forked, detached) │
-└─────────┘                           └──────────┬─────────┘
-                                                  │
-                                     ┌────────────┼────────────┐
-                                     │            │            │
-                                 ┌───▼───┐    ┌───▼───┐    ┌───▼───┐
-                                 │Session│    │Session│    │Session│
-                                 │ (PTY  │    │ (PTY  │    │ (PTY  │
-                                 │+bash) │    │+bash) │    │+bash) │
-                                 └───────┘    └───────┘    └───────┘
+```sh
+make -C cronos_mux
+./cronos_mux/mux create demo
 ```
 
-- **`client.c`** — Handles terminal raw-mode I/O, keybind detection, and the attach loop that proxies keystrokes to the daemon and renders output back to the terminal. Auto-spawns the daemon on first run if it isn't already active.
-- **`daemon.c`** — A `select()`-driven event loop that owns all sessions and clients, routes PTY output to attached clients, and dispatches the command protocol (new/attach/kill/split/switch/resize).
-- **`session.c`** — PTY lifecycle management: opens a PTY pair via `openpty()`, forks `/bin/bash` into the slave end, and tracks each session's master fd and PID.
-- **`pane.c`** — Screen-space geometry for split panes (horizontal/vertical), independent of session logic, allowing panes to be resized and reassigned to different sessions.
-- **`mux.h`** — Shared protocol definitions (`Command`/`Response` structs), constants, and function declarations linking the four translation units.
+Run `sleep 60` in the new shell. Press `Ctrl+B`, release it, then press `d` to
+detach while the shell keeps running. Back in your original terminal, list
+the sessions and reattach using the ID shown by `list`.
 
-## Features
-
-- **Session persistence** — sessions survive client disconnects; reattach anytime with `mux attach <id>`
-- **Pane splitting** — horizontal and vertical splits, each pane backed by its own independent bash session
-- **Daemon auto-start** — the daemon self-forks and daemonizes (double-fork, `setsid()`) transparently on first client connection
-- **Dynamic resize propagation** — `SIGWINCH` on the client triggers a `CMD_RESIZE` that is forwarded to the PTY via `TIOCSWINSZ`
-- **tmux-style prefix keybinds** (`Ctrl+B` prefix):
-
-  | Key | Action           | Key | Action          |
-  |-----|------------------|-----|-----------------|
-  | `d` | Detach           | `x` | Kill pane       |
-  | `-` | Split horizontal | `c` | New session     |
-  | `\|`| Split vertical   | `n` | Next session    |
-  | `o` | Next pane        | `?` | Show help       |
-  | `p` | Prev pane        |     |                 |
-
-## Technical Highlights
-
-- **Raw terminal mode** via `termios` — disables canonical mode, echo, and signal generation so all keystrokes (including control sequences) reach the application layer
-- **PTY-based process isolation** — each session is a genuine pseudo-terminal with its own controlling process group (`setsid()` + `TIOCSCTTY`), so job control and signals behave correctly inside bash
-- **`select()`-based I/O multiplexing** on both client and daemon sides, avoiding busy-waiting while juggling multiple file descriptors (stdin, socket, PTY masters)
-- **Zombie-free process handling** — `SIGCHLD` ignored in the daemon; client reaps the forked daemon with `waitpid(WNOHANG)`
-- **Binary socket protocol** — fixed-size `Command`/`Response` structs sent directly over the Unix socket, keeping the IPC layer simple and dependency-free
-
-## Build & Run
-
-```bash
-make            # builds ./mux
-./mux new       # create a session and attach
-./mux list      # list active sessions
-./mux attach 1  # reattach to session 1
-./mux kill 1    # kill session 1
+```sh
+./cronos_mux/mux list
+./cronos_mux/mux attach 1
 ```
 
-Requires `gcc`, `libncurses`, and `libutil` (for `openpty`).
+`1` is an example session ID. Type `exit` in the attached shell to end the
+session, or run `./cronos_mux/mux kill <id>` from another terminal.
 
-## Project Status
+## Try the pane prototype
 
-Core session/pane/daemon functionality is implemented and working. Built as a systems-programming exercise focused on PTY handling, IPC, and terminal control — deliberately scoped to a base implementation without extra polish (no config file, no status bar rendering yet, `ncurses` linked but not yet driving a UI layer).
+The root build uses GCC, GNU Make, and the ncurses development headers and
+library. Its sessions run `/bin/bash`. Use `make -B` to rebuild the root
+binary and object files from source.
+
+```sh
+make -B
+./mux new
+```
+
+Use `./mux list`, `./mux attach <id>`, and `./mux kill <id>` to manage
+sessions from another terminal. The client renders the focused session's
+output. The prototype uses `/tmp/mux.sock` and writes daemon diagnostics
+to `/tmp/mux.log`.
+
+All keys below follow the `Ctrl+B` prefix.
+
+| Key | Action |
+| --- | --- |
+| `d` | Detach from the current session |
+| `-` | Split the active pane into top and bottom panes |
+| <kbd>\|</kbd> | Split the active pane into left and right panes |
+| `o` or `Tab` | Focus the next pane |
+| `p` | Focus the previous pane |
+| `x` | Close the active pane |
+| `c` | Create and attach to another session |
+| `n` | Switch to the next session |
+| `?` | Show keybindings |
+
+## How it works
+
+```text
+Terminal ↔ mux client ↔ Unix socket ↔ daemon ↔ PTY ↔ shell
+```
+
+The daemon owns the PTYs, so the shells can outlive their client
+connections. The client sets the terminal to raw mode, forwards keystrokes
+and window-size changes, and displays shell output. In Cronos, one framed
+connection carries both control messages and PTY data in order. The daemon
+stores the latest 64 KiB of output per session for replay on reattach.
+
+| Source | Role |
+| --- | --- |
+| [`cronos_mux/`](cronos_mux/) | Cronos client, daemon, frame parser, and transport helpers |
+| [`client.c`](client.c), [`daemon.c`](daemon.c) | Pane prototype's client and event loop |
+| [`session.c`](session.c), [`pane.c`](pane.c) | Pane prototype's PTY lifecycle, layout, and focus |
 
 ## Roadmap
 
-This is an active project, not a finished one. Planned next steps:
-
-- [ ] `ncurses`-driven status bar (session/pane indicator, currently linked but unused)
-- [ ] Config file support (custom keybinds, prefix key)
-- [ ] Persistent scrollback / ring buffer per pane
-- [ ] Session renaming and pane titles
-- [ ] Mouse support for pane focus switching
-- [ ] Copy mode (vim-style scrollback search/select)
-
-## Tech Stack
-
-C · POSIX (`pty.h`, `termios.h`, `sys/socket.h`, `sys/select.h`) · Unix domain sockets · `ncurses`
+- Pane rendering and a status bar.
+- Per-pane scrollback and copy mode.
+- Configurable shortcuts, session names, and pane titles.
+- Mouse-based pane focus.

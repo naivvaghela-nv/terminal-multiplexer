@@ -1,70 +1,53 @@
-# mux — Cronos Terminal Multiplexer (Project 1: Basic)
+# Cronos
 
-Minimal PTY-based terminal multiplexer. Manages multiple shell sessions
-through a background daemon; sessions survive client disconnects.
+Cronos is the base multiplexer in this repository. Each session runs one
+shell in its own PTY. Detach at any time and reattach later to recover the
+shell state and recent output.
 
-## Build
+## Build and run
 
-    make
+On Linux, build with GNU Make, a C compiler, and glibc development headers.
+Run these commands from `cronos_mux/`.
 
-Produces two binaries: `mux` (client/CLI) and `muxd` (daemon). `muxd` is
-auto-started by `mux` on first use — you don't run it directly.
+```sh
+make
+./mux create demo
+```
 
-## Usage
+`make` builds `mux` and `muxd`. Keep both binaries in the same directory
+so the client can start the daemon automatically.
 
-    ./mux create [name]   create a new session, attach immediately
-    ./mux list            list all sessions
-    ./mux attach <id>     attach to an existing session
-    ./mux kill <id>       terminate a session
+| Command | Action |
+| --- | --- |
+| `./mux create [name]` | Create and attach to a session. Quote names that contain spaces. |
+| `./mux list` | Show active sessions and their IDs. |
+| `./mux attach <id>` | Reattach to a detached session. |
+| `./mux kill <id>` | Terminate a session. |
 
-While attached:
-    Ctrl-b d    detach (session keeps running in the background)
-    Ctrl-b k    kill the current session
-    Ctrl-b Ctrl-b    send a literal Ctrl-b to the shell
+| While attached | Action |
+| --- | --- |
+| `Ctrl+B`, then `d` | Detach and leave the shell running. |
+| `Ctrl+B`, then `k` | Terminate the current session. |
+| `Ctrl+B`, then `Ctrl+B` | Pass a literal `Ctrl+B` to the shell. |
 
-Use `MUX_SOCK=/path/to/mux.sock` on both programs to use a different
-socket. The default is `~/.mux/mux.sock`.
+## Shell and socket
 
-## Architecture
+New sessions use the daemon's `SHELL` environment variable, with
+`/bin/bash` as the fallback. Cronos listens on `~/.mux/mux.sock` by
+default. To run a separate daemon, set `MUX_SOCK` to a different path and
+use the same value for each related command. For debugging, run
+`./muxd -f` in the foreground with that environment.
 
-- `muxd` (daemon): one process, forever running. Holds one `forkpty()`'d
-  shell per session. `pselect()`-driven event loop over the listening
-  socket, all session PTY master fds, and all client connections.
-- `mux` (client): thin CLI. For `create`/`attach` it puts the local
-  terminal into raw mode and relays bytes between stdin/stdout and the
-  daemon until detach/kill/session-end.
-- **Single framed socket per client connection** carries both control
-  commands and PTY data (5-byte header: 1 type byte + 4-byte big-endian
-  length, then payload). This was a deliberate choice over a dual
-  cmd_fd/data_fd design: with two independent sockets there's no
-  ordering guarantee between them, which is what causes the classic
-  "data channel tears down before the shell prompt arrives" race. One
-  ordered byte stream removes that race by construction.
-- **Persistence**: the child shell is a real forked process owned by
-  the daemon, independent of any client connection. Detaching just
-  clears the session's `client_conn` pointer; the daemon keeps
-  reading the PTY master fd and draining it into a 64KB ring
-  buffer even with nobody attached, so the shell never blocks on a full
-  pipe. Reattaching replays that ring buffer before resuming the live
-  relay, so recent output isn't lost. The daemon releases the session
-  slot after the PTY closes and sends any remaining output before closing
-  an attached client connection.
+## Implementation
 
-## What's deliberately NOT here (base scope only)
+- [`client.c`](client.c) starts or connects to the daemon and relays terminal input, output, and resize events.
+- [`daemon.c`](daemon.c) owns the shells and PTYs. Its `pselect()` loop handles session requests, terminal I/O, and child exits.
+- [`common.c`](common.c) and [`mux.h`](mux.h) implement the shared protocol. Each frame has a one-byte type, a four-byte big-endian payload length, and a payload.
 
-No panes, no windows, no split layouts, no renaming, no custom keybinds,
-no config file, no mouse/scroll handling, no session renaming. All
-listed as "Phase 2 — Advanced features" in the problem statement —
-build those on top of this base.
+The daemon keeps a 64 KiB ring buffer for each session, including while
+the client is detached. Reattaching replays raw output bytes. Full-screen
+programs may need a redraw. Sessions last as long as the daemon and their
+shells are running. The daemon supports up to 64 sessions and 128 client
+connections, and the kill command sends `SIGKILL`.
 
-## Known simplifications to be aware of before you extend this
-
-- Ring buffer replay on reattach is raw bytes, not a terminal-aware
-  redraw — full-screen apps (vim, htop) will look wrong until they
-  redraw themselves (e.g. on the next keypress or resize).
-- `KILL` sends `SIGKILL` directly (no graceful `SIGTERM` grace period).
-- Session slots are a fixed-size array (`MAX_SESSIONS` = 64,
-  `MAX_CONNS` = 128 in `mux.h`) — fine for a base project, but not
-  dynamically growable.
-- The Unix socket uses filesystem permissions, with a private directory by
-  default. A lock beside the socket serializes daemon startup.
+See the [repository overview](../README.md) for the pane prototype.
