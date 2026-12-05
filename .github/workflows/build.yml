@@ -48,7 +48,9 @@ jobs:
           [[ $(./mux list) == 'no sessions' ]]
 
           output=$(printf 'echo cronos-smoke-"ok"; exit\n' | timeout 10s ./mux create ci)
-          printf '%s\n' "$output" | tr -d '\r' | grep -Fx 'cronos-smoke-ok'
+          printf '%s\n' "$output"
+          # The prompt can share the output line. Only the executed command joins the quoted suffix.
+          [[ "$output" == *cronos-smoke-ok* ]]
           [[ $(./mux list) == 'no sessions' ]]
 
       - name: Check named background tasks
