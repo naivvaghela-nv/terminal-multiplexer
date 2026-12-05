@@ -50,3 +50,6 @@ jobs:
           output=$(printf 'echo cronos-smoke-"ok"; exit\n' | timeout 10s ./mux create ci)
           printf '%s\n' "$output" | tr -d '\r' | grep -Fx 'cronos-smoke-ok'
           [[ $(./mux list) == 'no sessions' ]]
+
+      - name: Check named background tasks
+        run: make -C cronos_mux test-tasks

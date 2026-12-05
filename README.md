@@ -8,7 +8,7 @@ Unix domain sockets, and terminal I/O fit together.
 
 | Version | Start a session | What to explore |
 | --- | --- | --- |
-| [Cronos](cronos_mux/README.md) | `./cronos_mux/mux create demo` | Named sessions, detachable shells, and recent output replay |
+| [Cronos](cronos_mux/README.md) | `./cronos_mux/mux create demo` | Detachable shells, background tasks, exit results, and recent output replay |
 | Pane prototype (repository root) | `./mux new` | Pane layout, focus switching, and session management |
 
 ## Quick start with Cronos
@@ -32,6 +32,20 @@ the sessions and reattach using the ID shown by `list`.
 
 `1` is an example session ID. Type `exit` in the attached shell to end the
 session, or run `./cronos_mux/mux kill <id>` from another terminal.
+
+## Run a build in the background
+
+From the repository root, launch a named build and check on it from another
+terminal.
+
+```sh
+./cronos_mux/mux run build -- make -C cronos_mux -B
+./cronos_mux/mux status build
+./cronos_mux/mux logs build --since-last-view
+```
+
+To repeat the build in its original directory, run
+`./cronos_mux/mux run build --again`. [Named task commands](cronos_mux/README.md#named-background-tasks)
 
 ## Try the pane prototype
 

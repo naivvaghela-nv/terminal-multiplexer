@@ -210,13 +210,128 @@ static void print_usage(const char *prog) {
         "  %s attach <id>     attach to an existing session\n"
         "  %s list            list all sessions\n"
         "  %s kill <id>       terminate a session\n"
+        "  %s run NAME -- COMMAND [ARG ...]   launch a background task\n"
+        "  %s run NAME --again                repeat its saved command\n"
+        "  %s status [NAME]                   show task state and exit result\n"
+        "  %s logs NAME [--since-last-view]   print captured task output\n"
         "\n"
         "while attached: Ctrl-b d = detach, Ctrl-b k = kill current session\n",
-        prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog);
+}
+
+static int open_daemon(void) {
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    if (get_sock_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
+        perror("mux: socket path");
+        return -1;
+    }
+    signal(SIGPIPE, SIG_IGN);
+    int fd = ensure_daemon(&addr);
+    if (fd < 0)
+        fprintf(stderr, "mux: cannot start or connect to daemon at %s: %s\n",
+                addr.sun_path, strerror(errno));
+    return fd;
+}
+
+static int append_field(buf_t *request, const char *value) {
+    size_t n = strlen(value) + 1;
+    if (n > MAX_TASK_REQUEST - request->len) {
+        fprintf(stderr, "mux: task request exceeds 64 KiB\n");
+        return -1;
+    }
+    buf_append(request, value, n);
+    return 0;
+}
+
+static int read_task_reply(int fd, char **reply) {
+    char type;
+    uint32_t len;
+    if (frame_recv_blocking(fd, &type, reply, &len) < 0 || type != MSG_RESPONSE) {
+        fprintf(stderr, "mux: missing task response\n");
+        return -1;
+    }
+    if (len < 2 || memcmp(*reply, "OK", 2) ||
+        (len > 2 && (*reply)[2] != ' ' && (*reply)[2] != '\n')) {
+        fprintf(stderr, "mux: %s\n", *reply);
+        if (!strcmp(*reply, "ERR invalid command"))
+            fprintf(stderr, "mux: named tasks require an updated muxd; use a fresh MUX_SOCK to start one\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int exchange_task(int fd, const buf_t *request, int logs) {
+    char *reply = NULL;
+    int result = 1;
+    if (frame_send_blocking(fd, MSG_REQUEST, request->data, (uint32_t)request->len) < 0 ||
+        read_task_reply(fd, &reply) < 0) goto done;
+    if (!logs) {
+        const char *text = reply + 2;
+        if (*text == '\n') fputs(text + 1, stdout);
+        else if (*text == ' ') puts(text + 1);
+        result = fflush(stdout) != 0;
+        goto done;
+    }
+    if (reply[2] == ' ') fprintf(stderr, "mux: %s\n", reply + 3);
+    free(reply);
+    reply = NULL;
+    char type;
+    uint32_t len;
+    if (frame_recv_blocking(fd, &type, &reply, &len) < 0 || type != MSG_DATA) {
+        fprintf(stderr, "mux: missing task output\n");
+        goto done;
+    }
+    if (write_full(STDOUT_FILENO, reply, len) < 0) { perror("mux: stdout"); goto done; }
+    free(reply);
+    reply = NULL;
+    if (frame_send_blocking(fd, MSG_REQUEST, "SEEN", 4) == 0 && read_task_reply(fd, &reply) == 0)
+        result = 0;
+done:
+    free(reply);
+    return result;
+}
+
+static int task_cli(int argc, char **argv) {
+    const char *verb = argv[1];
+    int logs = !strcmp(verb, "logs");
+    if (!strcmp(verb, "run")) {
+        if (argc == 4 && !strcmp(argv[3], "--again")) verb = "again";
+        else if (argc < 5 || strcmp(argv[3], "--") || !*argv[4]) {
+            print_usage(argv[0]); return 1;
+        }
+    } else if (logs) {
+        if (argc == 4 && !strcmp(argv[3], "--since-last-view")) verb = "newlogs";
+        else if (argc != 3) { print_usage(argv[0]); return 1; }
+    } else if (argc > 3) { print_usage(argv[0]); return 1; }
+
+    buf_t request = {0};
+    int result = 1;
+    append_field(&request, TASK_PREFIX);
+    append_field(&request, verb);
+    if (argc > 2 && append_field(&request, argv[2]) < 0) goto done;
+    if (!strcmp(verb, "run")) {
+        char *cwd = getcwd(NULL, 0);
+        if (!cwd) { perror("mux: working directory"); goto done; }
+        int added = append_field(&request, cwd);
+        free(cwd);
+        if (added < 0) goto done;
+        for (int i = 4; i < argc; i++)
+            if (append_field(&request, argv[i]) < 0) goto done;
+    }
+    int fd = open_daemon();
+    if (fd >= 0) {
+        result = exchange_task(fd, &request, logs);
+        close(fd);
+    }
+done:
+    buf_free(&request);
+    return result;
 }
 
 int main(int argc, char **argv) {
     if (argc < 2) { print_usage(argv[0]); return 1; }
+    if (!strcmp(argv[1], "run") || !strcmp(argv[1], "logs") || !strcmp(argv[1], "status"))
+        return task_cli(argc, argv);
 
     char cmd[SESSION_NAME_LEN + sizeof("CREATE ")];
     int interactive = 0;
@@ -240,18 +355,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    if (get_sock_path(addr.sun_path, sizeof(addr.sun_path)) < 0) {
-        perror("mux: socket path");
-        return 1;
-    }
-    signal(SIGPIPE, SIG_IGN);
-    int fd = ensure_daemon(&addr);
-    if (fd < 0) {
-        fprintf(stderr, "mux: cannot start or connect to daemon at %s: %s\n",
-                addr.sun_path, strerror(errno));
-        return 1;
-    }
+    int fd = open_daemon();
+    if (fd < 0) return 1;
 
     char type;
     char *payload = NULL;

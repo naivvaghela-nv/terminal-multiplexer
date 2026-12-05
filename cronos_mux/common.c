@@ -116,6 +116,37 @@ void frame_enqueue(buf_t *out, char type, const void *payload, uint32_t len) {
     if (len) buf_append(out, payload, len);
 }
 
+/* ---------------- recent output ---------------- */
+
+uint64_t history_first(const history_t *history) {
+    return history->end > RING_SIZE ? history->end - RING_SIZE : 0;
+}
+
+void history_append(history_t *history, const char *data, size_t n) {
+    history->end += n;
+    if (n > RING_SIZE) {
+        data += n - RING_SIZE;
+        n = RING_SIZE;
+    }
+    size_t pos = (history->end - n) % RING_SIZE;
+    size_t first = RING_SIZE - pos;
+    if (first > n) first = n;
+    memcpy(history->data + pos, data, first);
+    memcpy(history->data, data + first, n - first);
+}
+
+void history_enqueue(const history_t *history, uint64_t from, buf_t *out) {
+    if (from < history_first(history)) from = history_first(history);
+    size_t n = (size_t)(history->end - from);
+    size_t pos = from % RING_SIZE;
+    size_t first = RING_SIZE - pos;
+    if (first > n) first = n;
+    char snapshot[RING_SIZE];
+    memcpy(snapshot, history->data + pos, first);
+    memcpy(snapshot + first, history->data, n - first);
+    frame_enqueue(out, MSG_DATA, snapshot, (uint32_t)n);
+}
+
 /* ---------------- blocking one-shot helpers ---------------- */
 
 int write_full(int fd, const void *buf, size_t n) {

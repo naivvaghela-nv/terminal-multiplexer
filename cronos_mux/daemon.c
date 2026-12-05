@@ -1,4 +1,5 @@
 #include "mux.h"
+#include "tasks.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,9 +28,7 @@ typedef struct {
     int      master_fd;
     int      client_conn;                 /* index into conns[], -1 if detached */
     char     name[SESSION_NAME_LEN];
-    char     ring[RING_SIZE];
-    size_t   ring_len;
-    size_t   ring_start;
+    history_t history;
     buf_t    input;
 } session_t;
 
@@ -40,6 +39,7 @@ typedef struct {
     buf_t           outbuf;
     int             session_idx;          /* -1 if not attached to a session */
     int             pending_close;
+    log_receipt_t   receipt;
 } conn_t;
 
 static session_t sessions[MAX_SESSIONS];
@@ -48,31 +48,6 @@ static int       next_id = 1;
 static sigset_t  wait_mask;
 
 #define MAX_QUEUED_BYTES (2 * MAX_FRAME_PAYLOAD)
-
-static void ring_append(session_t *s, const char *data, size_t n) {
-    if (n >= RING_SIZE) {
-        data += (n - RING_SIZE);
-        n = RING_SIZE;
-        s->ring_len = 0;
-        s->ring_start = 0;
-    }
-    for (size_t i = 0; i < n; i++) {
-        if (s->ring_len < RING_SIZE) {
-            size_t pos = (s->ring_start + s->ring_len) % RING_SIZE;
-            s->ring[pos] = data[i];
-            s->ring_len++;
-        } else {
-            s->ring[s->ring_start] = data[i];
-            s->ring_start = (s->ring_start + 1) % RING_SIZE;
-        }
-    }
-}
-
-static size_t ring_copy_out(session_t *s, char *out) {
-    for (size_t i = 0; i < s->ring_len; i++)
-        out[i] = s->ring[(s->ring_start + i) % RING_SIZE];
-    return s->ring_len;
-}
 
 static void send_response(int idx, const char *fmt, ...) {
     char buf[1024];
@@ -117,7 +92,9 @@ static void on_child_exit(int sig) { (void)sig; }
 
 static void reap_children(void) {
     pid_t pid;
-    while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+    int status;
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        tasks_reaped(pid, status);
         for (int i = 0; i < MAX_SESSIONS; i++) {
             if (sessions[i].used && sessions[i].pid == pid && !sessions[i].child_exited) {
                 sessions[i].child_exited = 1;
@@ -131,7 +108,23 @@ static void handle_frame(int idx) {
     conn_t *c = &conns[idx];
     frame_parser_t *fp = &c->parser;
 
+    if (c->receipt.run) {
+        if (fp->type == MSG_REQUEST && fp->len == 4 && !memcmp(fp->payload, "SEEN", 4)) {
+            tasks_seen(&c->receipt);
+            send_response(idx, "OK");
+        } else send_response(idx, "ERR expected log acknowledgement");
+        c->pending_close = 1;
+        return;
+    }
+
     if (fp->type == MSG_REQUEST) {
+        if (fp->len >= sizeof(TASK_PREFIX) && !memcmp(fp->payload, TASK_PREFIX, sizeof(TASK_PREFIX))) {
+            if (c->session_idx >= 0) { send_response(idx, "ERR already attached"); return; }
+            tasks_request(fp->payload + sizeof(TASK_PREFIX), fp->len - sizeof(TASK_PREFIX),
+                          &c->outbuf, &c->receipt, &wait_mask);
+            c->pending_close = !c->receipt.run;
+            return;
+        }
         if (fp->len >= 1024 || memchr(fp->payload, '\0', fp->len)) {
             send_response(idx, "ERR invalid command");
             return;
@@ -214,11 +207,8 @@ static void handle_frame(int idx) {
             c->session_idx = slot;
             send_response(idx, "OK");
 
-            if (sessions[slot].ring_len > 0) {
-                char tmp[RING_SIZE];
-                size_t n = ring_copy_out(&sessions[slot], tmp);
-                frame_enqueue(&c->outbuf, MSG_DATA, tmp, (uint32_t)n);
-            }
+            if (sessions[slot].history.end)
+                history_enqueue(&sessions[slot].history, 0, &c->outbuf);
             return;
         }
 
@@ -389,9 +379,11 @@ int main(int argc, char **argv) {
             if (conns[i].fd > maxfd) maxfd = conns[i].fd;
         }
 
+        tasks_select(&rfds, &maxfd);
         int r = pselect(maxfd + 1, &rfds, &wfds, NULL, NULL, &wait_mask);
         if (r < 0) { if (errno == EINTR) continue; perror("select"); break; }
 
+        tasks_read(&rfds);
         if (FD_ISSET(listen_fd, &rfds)) {
             for (;;) {
                 int cfd = accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -415,7 +407,7 @@ int main(int argc, char **argv) {
                 char tmp[4096];
                 ssize_t n = read(s->master_fd, tmp, sizeof(tmp));
                 if (n > 0) {
-                    ring_append(s, tmp, (size_t)n);
+                    history_append(&s->history, tmp, (size_t)n);
                     int ci = s->client_conn;
                     if (ci >= 0 && !conns[ci].pending_close) {
                         buf_t *out = &conns[ci].outbuf;

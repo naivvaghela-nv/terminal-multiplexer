@@ -11,6 +11,8 @@
 #define MAX_CONNS           128
 #define RING_SIZE           (64 * 1024)
 #define SESSION_NAME_LEN    64
+#define MAX_TASK_REQUEST    (64 * 1024)
+#define TASK_PREFIX         "TASK"
 
 /* ---- wire protocol ----
  * Every message on the socket is a frame:
@@ -18,6 +20,10 @@
  *
  * MSG_REQUEST  : client -> daemon, text command ("CREATE name", "LIST",
  *                "ATTACH id", "DETACH", "KILL id")
+ *                Task requests begin with "TASK" and a NUL, followed by
+ *                NUL-terminated fields. RUN preserves individual argv entries.
+ *                A log snapshot has a response frame and a binary data frame.
+ *                The client sends "SEEN" after writing the data to stdout.
  * MSG_RESPONSE : daemon -> client, text reply ("OK ...", "ERR ...", "ENDED")
  * MSG_DATA     : raw PTY bytes, either direction, once a connection is
  *                attached to a session
@@ -67,6 +73,15 @@ int frame_parser_feed(frame_parser_t *fp, int fd);
 
 /* append a complete frame (header+payload) to an output buffer */
 void frame_enqueue(buf_t *out, char type, const void *payload, uint32_t len);
+
+typedef struct {
+    char data[RING_SIZE];
+    uint64_t end;
+} history_t;
+
+uint64_t history_first(const history_t *history);
+void history_append(history_t *history, const char *data, size_t n);
+void history_enqueue(const history_t *history, uint64_t from, buf_t *out);
 
 /* one-shot helpers for simple request/response exchanges */
 int frame_send_blocking(int fd, char type, const void *payload, uint32_t len);
