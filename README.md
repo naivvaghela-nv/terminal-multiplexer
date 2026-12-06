@@ -1,10 +1,11 @@
-# Terminal Multiplexer in C
+# Cronos terminal multiplexer
 
 [![Linux build](https://github.com/naivvaghela-nv/terminal-multiplexer/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/naivvaghela-nv/terminal-multiplexer/actions/workflows/build.yml)
 
-Start a shell, detach from it, and reattach later with the same shell state.
-This Linux systems-programming project explores how pseudo-terminals (PTYs),
-Unix domain sockets, and terminal I/O fit together.
+Cronos is a Linux terminal multiplexer written in C. Keep a build running
+in a named task, edit in one pane, and watch output in another. Detach and
+reattach to the same shells and layout, or read the build logs and exit
+status from another terminal.
 
 | Version | Start a session | What to explore |
 | --- | --- | --- |
@@ -13,10 +14,12 @@ Unix domain sockets, and terminal I/O fit together.
 
 ## Quick start with Cronos
 
-On Linux, install a C compiler, glibc development headers, GNU Make, and
-the libvterm development package. Run these commands from the repository root.
+Cronos needs a C compiler, glibc development headers, GNU Make, and the
+libvterm development package. Start from a fresh clone with these commands.
 
 ```sh
+git clone https://github.com/naivvaghela-nv/terminal-multiplexer.git
+cd terminal-multiplexer
 make -C cronos_mux
 ./cronos_mux/mux create demo
 ```
@@ -54,6 +57,43 @@ terminal.
 
 To repeat the build in its original directory, run
 `./cronos_mux/mux run build --again`. [Named task commands](cronos_mux/README.md#named-background-tasks)
+
+## Reproduce the build and tests
+
+The Linux CI workflow builds both implementations on Ubuntu 24.04. It also
+checks shell creation and exit, named tasks, and split panes. The packages
+below cover both builds and the Python integration tests. [CI workflow](.github/workflows/build.yml)
+
+| Environment | Packages |
+| --- | --- |
+| Ubuntu 24.04 | `git`, `build-essential`, `libncurses-dev`, `libvterm-dev`, `python3` |
+| Arch Linux | `git`, `base-devel`, `ncurses`, `libvterm`, `python` |
+
+From the repository root, export the revision you want to verify into a
+temporary directory. The example pins the commit that introduced visible
+panes. Set `revision=HEAD` to test your current commit. The root prototype
+includes compiled objects, so `make -B` forces a rebuild from source.
+
+```sh
+revision=26fbb5ab9a84d2c70f8415d470119c433879fa6b
+build_dir=$(mktemp -d)
+git archive "$revision" | tar -x -C "$build_dir"
+make -B -C "$build_dir"
+make -C "$build_dir/cronos_mux"
+make -C "$build_dir/cronos_mux" test-tasks test-panes
+```
+
+On success, the tests print `Named task lifecycle checks passed` and
+`Visible split pane checks passed`. Each suite starts its own daemon on a
+temporary Unix socket. The pane suite also opens a pseudo-terminal. Run
+them in a Linux environment that permits both operations. The source
+revision is pinned above. Compiler and library versions come from your
+distribution and can vary between builds.
+
+When reporting a problem, include the commit you tested, your distribution,
+the first failing command, and its output. For a display issue, include
+your terminal emulator, the value of `TERM`, and the keys that reproduce it.
+[Report an issue](https://github.com/naivvaghela-nv/terminal-multiplexer/issues)
 
 ## Try the pane prototype
 
@@ -94,8 +134,10 @@ Terminal ↔ mux client ↔ Unix socket ↔ daemon ↔ PTY ↔ shell
 The daemon owns the PTYs, so the shells can outlive their client
 connections. The client sets the terminal to raw mode, forwards keystrokes
 and window-size changes, and displays shell output. In Cronos, one framed
-connection carries both control messages and PTY data in order. The daemon
-stores the latest 64 KiB of output per session for replay on reattach.
+connection carries both control messages and PTY data in order. Before the
+first split, the daemon keeps the latest 64 KiB of raw output for replay.
+After splitting, it maintains each pane's screen so reattaching restores
+the layout and its contents.
 
 | Source | Role |
 | --- | --- |
