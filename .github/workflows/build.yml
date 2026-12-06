@@ -18,10 +18,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install ncurses headers
+      - name: Install terminal development headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libncurses-dev
+          sudo apt-get install -y --no-install-recommends libncurses-dev libvterm-dev
 
       - name: Build the pane prototype and Cronos
         run: |
@@ -55,3 +55,6 @@ jobs:
 
       - name: Check named background tasks
         run: make -C cronos_mux test-tasks
+
+      - name: Check visible split panes
+        run: make -C cronos_mux test-panes

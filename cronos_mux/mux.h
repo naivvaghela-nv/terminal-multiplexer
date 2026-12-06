@@ -24,6 +24,9 @@
  *                NUL-terminated fields. RUN preserves individual argv entries.
  *                A log snapshot has a response frame and a binary data frame.
  *                The client sends "SEEN" after writing the data to stdout.
+ *                PANE takes one shortcut character on an attached connection.
+ * MSG_VIEW     : positioned terminal output in split mode
+ * MSG_NOTICE   : nonfatal message for the attached client
  * MSG_RESPONSE : daemon -> client, text reply ("OK ...", "ERR ...", "ENDED")
  * MSG_DATA     : raw PTY bytes, either direction, once a connection is
  *                attached to a session
@@ -36,7 +39,9 @@ typedef enum {
     MSG_REQUEST  = 'Q',
     MSG_RESPONSE = 'R',
     MSG_DATA     = 'D',
-    MSG_WINSIZE  = 'W'
+    MSG_WINSIZE  = 'W',
+    MSG_VIEW     = 'V', /* positioned output for the client's alternate screen */
+    MSG_NOTICE   = 'N'  /* a recoverable pane command error */
 } msg_type_t;
 
 /* growable byte buffer, used for per-connection output queues */

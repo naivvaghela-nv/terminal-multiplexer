@@ -8,13 +8,13 @@ Unix domain sockets, and terminal I/O fit together.
 
 | Version | Start a session | What to explore |
 | --- | --- | --- |
-| [Cronos](cronos_mux/README.md) | `./cronos_mux/mux create demo` | Detachable shells, background tasks, exit results, and recent output replay |
+| [Cronos](cronos_mux/README.md) | `./cronos_mux/mux create demo` | Live split panes, detachable shells, and named background tasks |
 | Pane prototype (repository root) | `./mux new` | Pane layout, focus switching, and session management |
 
 ## Quick start with Cronos
 
-On Linux, install a C compiler with glibc development headers and GNU Make,
-then run these commands from the repository root.
+On Linux, install a C compiler, glibc development headers, GNU Make, and
+the libvterm development package. Run these commands from the repository root.
 
 ```sh
 make -C cronos_mux
@@ -32,6 +32,14 @@ the sessions and reattach using the ID shown by `list`.
 
 `1` is an example session ID. Type `exit` in the attached shell to end the
 session, or run `./cronos_mux/mux kill <id>` from another terminal.
+
+## Split the terminal
+
+Inside a Cronos session, press `Ctrl+B`, release it, then press `|` for
+side-by-side shells or `-` for stacked shells. Each split opens a shell in
+the new pane. Run `top` there, switch back with `Ctrl+B` then `o`, and
+continue typing while both panes update. Detach with `Ctrl+B` then `d`
+and reattach to the same session ID to restore the layout.
 
 ## Run a build in the background
 
@@ -97,7 +105,6 @@ stores the latest 64 KiB of output per session for replay on reattach.
 
 ## Roadmap
 
-- Pane rendering and a status bar.
 - Per-pane scrollback and copy mode.
 - Configurable shortcuts, session names, and pane titles.
 - Mouse-based pane focus.

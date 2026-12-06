@@ -18,7 +18,18 @@
 static struct termios g_oldt;
 static int g_have_oldt = 0;
 
+static int g_pane_view;
+
+static void leave_pane_view(void) {
+    if (g_pane_view) {
+        const char reset[] = "\033[0m\033[?7h\033[?25h\033[?1l\033[?2004l\033[?1049l";
+        write_full(STDOUT_FILENO, reset, sizeof(reset) - 1);
+        g_pane_view = 0;
+    }
+}
+
 static void restore_term(void) {
+    leave_pane_view();
     if (g_have_oldt) tcsetattr(STDIN_FILENO, TCSANOW, &g_oldt);
 }
 
@@ -114,7 +125,7 @@ static int interactive_loop(int fd) {
     int stdin_open = 1;  /* stops selecting on stdin after EOF, but keeps draining the socket */
     const char *pending = NULL;
 
-    printf("[attached - Ctrl-b d to detach, Ctrl-b k to kill]\r\n");
+    printf("[attached - Ctrl-b then | or - to split, d to detach, k to kill]\r\n");
     fflush(stdout);
 
     while (!g_stop) {
@@ -144,6 +155,7 @@ static int interactive_loop(int fd) {
             } else {
                 unsigned char outbuf[2048];
                 size_t outn = 0;
+                int send_failed = 0;
                 for (ssize_t i = 0; i < n && !pending; i++) {
                     unsigned char ch = inbuf[i];
                     if (esc_state == 0) {
@@ -155,6 +167,15 @@ static int interactive_loop(int fd) {
                             pending = "DETACH";
                         } else if (ch == 'k' || ch == 'K') {
                             pending = "KILL";
+                        } else if (ch && strchr("|-opx\t", ch)) {
+                            char command[] = "PANE ?";
+                            command[5] = ch == '\t' ? 'o' : (char)ch;
+                            if ((outn && frame_send_blocking(fd, MSG_DATA, outbuf, (uint32_t)outn) < 0) ||
+                                frame_send_blocking(fd, MSG_REQUEST, command, sizeof(command) - 1) < 0) {
+                                send_failed = 1;
+                                break;
+                            }
+                            outn = 0;
                         } else if (ch == 0x02) {
                             outbuf[outn++] = 0x02;
                         } else {
@@ -163,6 +184,7 @@ static int interactive_loop(int fd) {
                         }
                     }
                 }
+                if (send_failed) break;
                 if (outn > 0 && frame_send_blocking(fd, MSG_DATA, outbuf, (uint32_t)outn) < 0) break;
                 if (pending) {
                     stdin_open = 0;
@@ -174,15 +196,29 @@ static int interactive_loop(int fd) {
         if (r > 0 && FD_ISSET(fd, &rfds)) {
             int pr = frame_parser_feed(&fp, fd);
             if (pr == 1) {
-                if (fp.type == MSG_DATA) {
+                if (fp.type == MSG_DATA || fp.type == MSG_VIEW) {
+                    if (fp.type == MSG_VIEW && !g_pane_view) {
+                        const char enter[] = "\033[?1049h\033[?6l\033[r\033[4l\033(B\017";
+                        if (write_full(STDOUT_FILENO, enter, sizeof(enter) - 1) < 0) break;
+                        g_pane_view = 1;
+                    }
                     if (write_full(STDOUT_FILENO, fp.payload, fp.len) < 0) break;
+                } else if (fp.type == MSG_NOTICE) {
+                    fprintf(stderr, "\r\nmux: %s\r\n", fp.payload);
                 } else if (fp.type == MSG_RESPONSE) {
+                    if (!strcmp(fp.payload, "ERR unknown command")) {
+                        fprintf(stderr, "\r\nmux: pane shortcuts require the updated muxd; use a fresh MUX_SOCK\r\n");
+                        frame_parser_reset(&fp);
+                        continue;
+                    }
                     if (fp.len == 5 && memcmp(fp.payload, "ENDED", 5) == 0) {
+                        leave_pane_view();
                         printf("\r\n[shell exited]\r\n");
                         result = 0;
                         break;
                     }
                     if (pending && fp.len == 2 && memcmp(fp.payload, "OK", 2) == 0) {
+                        leave_pane_view();
                         printf("\r\n[%s]\r\n", pending[0] == 'D' ? "detached" : "session killed");
                         result = 0;
                         break;
@@ -192,6 +228,7 @@ static int interactive_loop(int fd) {
                 }
                 frame_parser_reset(&fp);
             } else if (pr == -1 || pr == -2) {
+                leave_pane_view();
                 printf("\r\n[connection closed]\r\n");
                 break;
             }
@@ -215,7 +252,7 @@ static void print_usage(const char *prog) {
         "  %s status [NAME]                   show task state and exit result\n"
         "  %s logs NAME [--since-last-view]   print captured task output\n"
         "\n"
-        "while attached: Ctrl-b d = detach, Ctrl-b k = kill current session\n",
+        "while attached: Ctrl-b then | or - splits, o/p focuses, x closes a pane, d detaches, k kills the session\n",
         prog, prog, prog, prog, prog, prog, prog, prog);
 }
 

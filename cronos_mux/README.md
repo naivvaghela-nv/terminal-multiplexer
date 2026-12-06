@@ -1,12 +1,14 @@
 # Cronos
 
-Cronos is the base multiplexer in this repository. Each session runs one
-shell in its own PTY. Detach at any time and reattach later to recover the
+Cronos is the base multiplexer in this repository. Each session starts with one
+shell and can hold up to eight panes with independent PTYs. Detach at any time and reattach later to recover the
 shell state and recent output.
 
 ## Build and run
 
-On Linux, build with GNU Make, a C compiler, and glibc development headers.
+On Linux, build with GNU Make, a C compiler, glibc development headers,
+and libvterm (the Arch package is `libvterm`, the Ubuntu package is
+`libvterm-dev`).
 Run these commands from `cronos_mux/`.
 
 ```sh
@@ -29,6 +31,25 @@ so the client can start the daemon automatically.
 | `Ctrl+B`, then `d` | Detach and leave the shell running. |
 | `Ctrl+B`, then `k` | Terminate the current session. |
 | `Ctrl+B`, then `Ctrl+B` | Pass a literal `Ctrl+B` to the shell. |
+
+## Visible split panes
+
+Press `Ctrl+B`, release it, then press one of the following keys.
+
+| Key | Action |
+| --- | --- |
+| <kbd>\|</kbd> | Split the focused pane into left and right shells |
+| `-` | Split the focused pane into top and bottom shells |
+| `o` or `Tab` | Focus the next pane |
+| `p` | Focus the previous pane |
+| `x` | Close the focused pane |
+
+The divider arrow points toward the focused pane. The bottom line shows
+its number and the number of open panes. Type `exit` to close a shell.
+Closing the last pane ends the session. Detaching preserves the layout,
+focus, shells, and their visible screens. If a window becomes too small
+for its layout, Cronos shows the focused pane until there is room again.
+Split rendering uses up to 160 rows and 512 columns.
 
 ## Named background tasks
 
@@ -78,9 +99,10 @@ use the same value for each related command. For debugging, run
 - [`daemon.c`](daemon.c) owns the shells and PTYs. Its `pselect()` loop handles session requests, terminal I/O, and child exits.
 - [`common.c`](common.c) and [`mux.h`](mux.h) implement the shared protocol. Each frame has a one-byte type, a four-byte big-endian payload length, and a payload.
 
-The daemon keeps a 64 KiB ring buffer for each session, including while
-the client is detached. Reattaching replays raw output bytes. Full-screen
-programs may need a redraw. Sessions last as long as the daemon and their
+Before the first split, the daemon keeps a 64 KiB ring of raw output for
+reattachment. The first split initializes the original pane from that ring.
+After splitting, the daemon maintains each visible screen with libvterm,
+including while detached. The PID in `list` belongs to the focused shell. Sessions last as long as the daemon and their
 shells are running. The daemon supports up to 64 sessions and 128 client
 connections, and the kill command sends `SIGKILL`.
 

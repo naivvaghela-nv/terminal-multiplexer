@@ -1,5 +1,6 @@
 #include "mux.h"
 #include "tasks.h"
+#include "panes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,8 +10,6 @@
 #include <errno.h>
 #include <signal.h>
 #include <fcntl.h>
-#include <pty.h>
-#include <termios.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -18,18 +17,14 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <sys/ioctl.h>
 
 typedef struct {
     int      used;
-    int      child_exited;
+    pane_set_t view;
     int      id;
-    pid_t    pid;
-    int      master_fd;
     int      client_conn;                 /* index into conns[], -1 if detached */
     char     name[SESSION_NAME_LEN];
     history_t history;
-    buf_t    input;
 } session_t;
 
 typedef struct {
@@ -77,8 +72,7 @@ static void finish_session(int slot, int requester) {
             client->pending_close = 1;
         }
     }
-    close(s->master_fd);
-    buf_free(&s->input);
+    panes_kill(&s->view);
     s->used = 0;
 }
 
@@ -96,9 +90,10 @@ static void reap_children(void) {
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
         tasks_reaped(pid, status);
         for (int i = 0; i < MAX_SESSIONS; i++) {
-            if (sessions[i].used && sessions[i].pid == pid && !sessions[i].child_exited) {
-                sessions[i].child_exited = 1;
-                break;
+            if (!sessions[i].used) continue;
+            for (int j = 0; j < MAX_PANES; j++) {
+                pane_t *p = &sessions[i].view.panes[j];
+                if (p->pid == pid) p->reaped = 1;
             }
         }
     }
@@ -145,31 +140,12 @@ static void handle_frame(int idx) {
             for (int i = 0; i < MAX_SESSIONS; i++) if (!sessions[i].used) { slot = i; break; }
             if (slot < 0) { send_response(idx, "ERR no free session slots"); return; }
 
-            struct winsize ws = { .ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0 };
-            int master;
-            pid_t pid = forkpty(&master, NULL, NULL, &ws);
-            if (pid < 0) { send_response(idx, "ERR forkpty failed"); return; }
-            if (pid == 0) {
-                sigprocmask(SIG_SETMASK, &wait_mask, NULL);
-                signal(SIGPIPE, SIG_DFL);
-                const char *shell = getenv("SHELL");
-                if (!shell || !*shell) shell = "/bin/bash";
-                execl(shell, shell, (char *)NULL);
-                perror(shell);
-                _exit(127);
-            }
-            if (master >= FD_SETSIZE || fcntl(master, F_SETFD, FD_CLOEXEC) < 0 || set_nonblocking(master) < 0) {
-                kill(pid, SIGKILL);
-                close(master);
-                send_response(idx, "ERR cannot configure session terminal");
-                return;
-            }
-
             memset(&sessions[slot], 0, sizeof(sessions[slot]));
+            if (panes_start(&sessions[slot].view, &wait_mask) < 0) {
+                send_response(idx, "ERR cannot start session shell"); return;
+            }
             sessions[slot].used = 1;
             sessions[slot].id = next_id++;
-            sessions[slot].pid = pid;
-            sessions[slot].master_fd = master;
             sessions[slot].client_conn = idx;
             snprintf(sessions[slot].name, sizeof(sessions[slot].name), "%s",
                      *rest ? rest : "session");
@@ -187,7 +163,7 @@ static void handle_frame(int idx) {
                 if (!sessions[i].used) continue;
                 off += (size_t)snprintf(out + off, sizeof(out) - off,
                     "%d\t%s\t%d\trunning\t%s\n",
-                    sessions[i].id, sessions[i].name, (int)sessions[i].pid,
+                    sessions[i].id, sessions[i].name, (int)sessions[i].view.panes[sessions[i].view.focus].pid,
                     sessions[i].client_conn >= 0 ? "attached" : "detached");
             }
             frame_enqueue(&c->outbuf, MSG_RESPONSE, out, (uint32_t)off);
@@ -207,7 +183,8 @@ static void handle_frame(int idx) {
             c->session_idx = slot;
             send_response(idx, "OK");
 
-            if (sessions[slot].history.end)
+            if (sessions[slot].view.composed) sessions[slot].view.redraw = 1;
+            else if (sessions[slot].history.end)
                 history_enqueue(&sessions[slot].history, 0, &c->outbuf);
             return;
         }
@@ -231,8 +208,6 @@ static void handle_frame(int idx) {
             }
             if (slot < 0) { send_response(idx, "ERR no such session"); return; }
 
-            if (!sessions[slot].child_exited)
-                kill(sessions[slot].pid, SIGKILL);
             finish_session(slot, idx);
 
             send_response(idx, "OK");
@@ -240,13 +215,26 @@ static void handle_frame(int idx) {
             return;
         }
 
+        if (!strcmp(cmd, "PANE") && c->session_idx >= 0 && strlen(rest) == 1) {
+            session_t *s = &sessions[c->session_idx];
+            const char *error = panes_command(&s->view, *rest, &wait_mask, &s->history);
+            if (error && s->view.composed) {
+                s->view.notice = error;
+                s->view.redraw = 1;
+            } else if (error) {
+                frame_enqueue(&c->outbuf, MSG_NOTICE, error, (uint32_t)strlen(error));
+            }
+            if (!s->view.count) finish_session(c->session_idx, -1);
+            return;
+        }
         send_response(idx, "ERR unknown command");
         return;
     }
 
     if (fp->type == MSG_DATA) {
         if (c->session_idx >= 0) {
-            buf_t *input = &sessions[c->session_idx].input;
+            pane_set_t *view = &sessions[c->session_idx].view;
+            buf_t *input = &view->panes[view->focus].input;
             if (input->len + fp->len <= MAX_QUEUED_BYTES) {
                 buf_append(input, fp->payload, fp->len);
             } else {
@@ -264,8 +252,7 @@ static void handle_frame(int idx) {
             int cols = parse_session_id(strtok_r(NULL, " \t", &rest));
             if (rows > 0 && rows <= USHRT_MAX && cols > 0 && cols <= USHRT_MAX &&
                 !strtok_r(NULL, " \t", &rest)) {
-                struct winsize ws = { .ws_row = (unsigned short)rows, .ws_col = (unsigned short)cols };
-                ioctl(sessions[c->session_idx].master_fd, TIOCSWINSZ, &ws);
+                panes_resize(&sessions[c->session_idx].view, rows, cols);
             }
         }
         return;
@@ -365,11 +352,17 @@ int main(int argc, char **argv) {
         FD_SET(listen_fd, &rfds);
 
         for (int i = 0; i < MAX_SESSIONS; i++) {
-            if (sessions[i].used) {
-                FD_SET(sessions[i].master_fd, &rfds);
-                if (sessions[i].input.len) FD_SET(sessions[i].master_fd, &wfds);
-                if (sessions[i].master_fd > maxfd) maxfd = sessions[i].master_fd;
+            session_t *s = &sessions[i];
+            if (!s->used) continue;
+            for (int j = 0; j < MAX_PANES; j++) {
+                pane_t *p = &s->view.panes[j];
+                if (!p->pid) continue;
+                FD_SET(p->fd, &rfds);
+                if (p->input.len) FD_SET(p->fd, &wfds);
+                if (p->fd > maxfd) maxfd = p->fd;
             }
+            int ci = s->client_conn;
+            if (ci >= 0 && !conns[ci].pending_close) panes_render(&s->view, &conns[ci].outbuf);
         }
         for (int i = 0; i < MAX_CONNS; i++) {
             if (!conns[i].used) continue;
@@ -403,29 +396,39 @@ int main(int argc, char **argv) {
         for (int i = 0; i < MAX_SESSIONS; i++) {
             session_t *s = &sessions[i];
             if (!s->used) continue;
-            if (FD_ISSET(s->master_fd, &rfds)) {
-                char tmp[4096];
-                ssize_t n = read(s->master_fd, tmp, sizeof(tmp));
-                if (n > 0) {
-                    history_append(&s->history, tmp, (size_t)n);
-                    int ci = s->client_conn;
-                    if (ci >= 0 && !conns[ci].pending_close) {
-                        buf_t *out = &conns[ci].outbuf;
-                        if (out->len + (size_t)n + FRAME_HDR_LEN <= MAX_QUEUED_BYTES)
-                            frame_enqueue(out, MSG_DATA, tmp, (uint32_t)n);
-                        else
-                            close_conn(ci); /* the session keeps its recent output */
+            for (int j = 0; j < MAX_PANES; j++) {
+                pane_t *p = &s->view.panes[j];
+                if (!p->pid) continue;
+                if (FD_ISSET(p->fd, &rfds)) {
+                    char tmp[4096];
+                    ssize_t n = read(p->fd, tmp, sizeof(tmp));
+                    if (n > 0) {
+                        if (s->view.composed) {
+                            pane_feed(p, tmp, (size_t)n);
+                            s->view.cursor_dirty = 1;
+                        } else {
+                            history_append(&s->history, tmp, (size_t)n);
+                            int ci = s->client_conn;
+                            if (ci >= 0 && !conns[ci].pending_close) {
+                                buf_t *out = &conns[ci].outbuf;
+                                if (out->len + (size_t)n + FRAME_HDR_LEN <= MAX_QUEUED_BYTES)
+                                    frame_enqueue(out, MSG_DATA, tmp, (uint32_t)n);
+                                else
+                                    close_conn(ci); /* the session keeps its recent output */
+                            }
+                        }
+                    } else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                        pane_remove(&s->view, j);
+                        if (!s->view.count) finish_session(i, -1);
+                        continue;
                     }
-                } else if (n == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                    finish_session(i, -1);
-                    continue;
                 }
-            }
-            if (FD_ISSET(s->master_fd, &wfds)) {
-                ssize_t w = write(s->master_fd, s->input.data, s->input.len);
-                if (w > 0) buf_consume(&s->input, (size_t)w);
-                else if (w < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
-                    s->input.len = 0;
+                if (FD_ISSET(p->fd, &wfds)) {
+                    ssize_t w = write(p->fd, p->input.data, p->input.len);
+                    if (w > 0) buf_consume(&p->input, (size_t)w);
+                    else if (w < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+                        p->input.len = 0;
+                }
             }
         }
 
