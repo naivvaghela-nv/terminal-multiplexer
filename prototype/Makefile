@@ -19,4 +19,6 @@ pane.o: pane.c mux.h
 	$(CC) $(CFLAGS) -c pane.c
 
 clean:
-	rm -f mux *.o /tmp/mux.sock /tmp/mux.log
+	$(RM) mux $(OBJS)
+
+.PHONY: clean

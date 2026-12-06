@@ -1,22 +1,8 @@
-CC      = cc
-CFLAGS  = -Wall -Wextra -std=c11 -D_GNU_SOURCE -g
-LDLIBS  = -lutil
+# Preserve the original build and binary paths for existing checkouts.
+all clean test test-tasks test-panes:
+	$(MAKE) -C .. BUILD_DIR=cronos_mux $@
 
-all: mux muxd
+mux muxd:
+	$(MAKE) -C .. BUILD_DIR=cronos_mux cronos_mux/$@
 
-mux: client.c common.c mux.h
-	$(CC) $(CFLAGS) -o mux client.c common.c $(LDLIBS)
-
-muxd: daemon.c tasks.c panes.c common.c mux.h tasks.h panes.h
-	$(CC) $(CFLAGS) -o muxd daemon.c tasks.c panes.c common.c $(LDLIBS) -lvterm
-
-clean:
-	rm -f mux muxd
-
-test-tasks: all
-	python3 tests/named_tasks.py
-
-test-panes: all
-	python3 tests/split_panes.py
-
-.PHONY: all clean test-tasks test-panes
+.PHONY: all clean test test-tasks test-panes mux muxd

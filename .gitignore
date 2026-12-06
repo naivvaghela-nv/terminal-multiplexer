@@ -1,5 +1,7 @@
 # C build output
 *.o
+/build/
+/prototype/mux
 /mux
 /cronos_mux/mux
 /cronos_mux/muxd

@@ -154,11 +154,11 @@ def exercise(launch):
 
 
 def main():
-    root = Path(__file__).resolve().parents[1]
+    bin_dir = Path(os.environ.get("CRONOS_BIN_DIR", Path(__file__).resolve().parents[1] / "build"))
     with tempfile.TemporaryDirectory() as work:
         sock = Path(work) / "mux.sock"
         env = dict(os.environ, SHELL="/bin/sh", PS1="$ ", TERM="xterm-256color", MUX_SOCK=str(sock))
-        daemon = subprocess.Popen([root / "muxd", "-f"], env=env)
+        daemon = subprocess.Popen([bin_dir / "muxd", "-f"], env=env)
         try:
             deadline = time.monotonic() + 5
             while not sock.is_socket():
@@ -166,7 +166,7 @@ def main():
                 time.sleep(.01)
 
             def launch(args, slave):
-                return subprocess.Popen([root / "mux", *args], stdin=slave, stdout=slave,
+                return subprocess.Popen([bin_dir / "mux", *args], stdin=slave, stdout=slave,
                                         stderr=slave, env=env)
             exercise(launch)
         finally:

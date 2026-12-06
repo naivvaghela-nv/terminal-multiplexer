@@ -25,11 +25,11 @@ jobs:
 
       - name: Build the pane prototype and Cronos
         run: |
-          make -B
-          make -C cronos_mux
+          make
+          make prototype
 
       - name: Check Cronos session creation and exit
-        working-directory: cronos_mux
+        working-directory: build
         shell: bash
         env:
           SHELL: /bin/sh
@@ -54,7 +54,7 @@ jobs:
           [[ $(./mux list) == 'no sessions' ]]
 
       - name: Check named background tasks
-        run: make -C cronos_mux test-tasks
+        run: make test-tasks
 
       - name: Check visible split panes
-        run: make -C cronos_mux test-panes
+        run: make test-panes

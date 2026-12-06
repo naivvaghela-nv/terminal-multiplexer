@@ -81,12 +81,12 @@ sys.exit(7)
 
 
 def main():
-    root = Path(__file__).resolve().parents[1]
+    bin_dir = Path(os.environ.get("CRONOS_BIN_DIR", Path(__file__).resolve().parents[1] / "build"))
     with tempfile.TemporaryDirectory(prefix="cronos-tasks-") as tmp:
         work = Path(tmp)
         sock = work / "mux.sock"
         env = dict(os.environ, MUX_SOCK=str(sock))
-        daemon = subprocess.Popen([root / "muxd", "-f"], env=env)
+        daemon = subprocess.Popen([bin_dir / "muxd", "-f"], env=env)
         try:
             def ready():
                 assert daemon.poll() is None, "foreground daemon exited"
@@ -94,7 +94,7 @@ def main():
             wait_until(ready)
 
             def call(*args, cwd=work, stdout=subprocess.PIPE):
-                return subprocess.run([root / "mux", *args], cwd=cwd, env=env, stdout=stdout,
+                return subprocess.run([bin_dir / "mux", *args], cwd=cwd, env=env, stdout=stdout,
                                       stderr=subprocess.PIPE, timeout=5)
             exercise(call, work)
         finally:
